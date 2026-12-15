@@ -237,7 +237,11 @@ def demo_code(name: str, analysis: dict[str, Any]) -> str:
             "        yield from self.get_all_pages('/event_types', {'user': user_uri, 'count': 100}, max_pages)",
             "",
         ])
-    lines.append("    def close(self): self.client.close()")
+    lines.extend([
+        "    def close(self): self.client.close()",
+        "    def __enter__(self): return self",
+        "    def __exit__(self, exc_type, exc, tb): self.close()",
+    ])
     return "\n".join(lines)
 
 async def make_ai_code(name: str, analysis: dict[str, Any]):
