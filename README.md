@@ -60,3 +60,17 @@ To deploy the connector, extract the ZIP, push its contents to a separate Git re
 ## Security limitations
 
 This is an educational prototype, not production-hardened software. The OpenAPI URL analyzer currently accepts HTTPS URLs but is not fully hardened against server-side request forgery (SSRF); analyze only trusted public URLs. Before production, add hostname/IP allowlists and DNS-rebinding protections, bounded downloads, isolated execution for any future arbitrary-code feature, outbound network controls, dependency scanning, audit logs, rate limits, and human approval. The generated deployment package runs its client code when deployed, so inspect and test that code before using real credentials.
+
+
+## Improved Calendly connector package
+
+For Calendly API v2, the generated deployment bundle now includes a pagination-aware client and offline tests:
+- Records are read from `collection`; continuation tokens are read from `pagination.next_page_token`.
+- Existing filters are preserved, `count` is clamped to 1–100, repeated tokens are rejected, and page traversal is capped at 100.
+- A `pagination.next_page` fallback is accepted only when HTTPS host, port, and endpoint path match the configured API.
+- The generated runtime includes `GET /integration/self-test` for sanitized, read-only live checks and `GET /integration/collections/scheduled_events` / `GET /integration/collections/event_types` for bounded multi-page retrieval.
+- Offline unit tests are included in the package under `tests/`; run with `python -m unittest discover -s tests -v`.
+
+Required read scopes are `users:read`, `scheduled_events:read`, and `event_types:read`. The live self-test requires a valid `SAAS_ACCESS_TOKEN` and an `INTEGRATION_API_KEY`. Never commit either secret. The self-test returns pass/fail summaries only and does not return event or profile records.
+
+The offline tests validate pagination behavior using mocked responses; they do not verify a live Calendly token or execute arbitrary generated source code. A real provider check is available only after deploying the separate generated connector package and configuring valid credentials.
