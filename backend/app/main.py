@@ -527,6 +527,17 @@ def list_endpoints(x_integration_key: str = Header(default="")):
 @app.get("/integration/self-test")
 def live_self_test(x_integration_key: str = Header(default="")):
     require_key(x_integration_key)
+    if not os.getenv("SAAS_ACCESS_TOKEN"):
+        return {{
+            "passed": False,
+            "mode": "Live Calendly API smoke test using read-only GET requests",
+            "checks": [{{
+                "name": "Calendly access token",
+                "passed": False,
+                "details": "Set SAAS_ACCESS_TOKEN in the deployment environment, then retry this self-test.",
+                "required_scope": "users:read, scheduled_events:read, event_types:read",
+            }}],
+        }}
     connector = {class_name}()
     checks = []
     user_uri = None
