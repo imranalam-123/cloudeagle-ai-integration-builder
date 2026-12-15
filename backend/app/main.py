@@ -395,7 +395,7 @@ def sandbox_test(req: SandboxTest):
 @app.post("/deployment/package")
 def deployment_package(req: PackageRequest):
     try:
-        _tree = ast.parse(req.code)
+        ast.parse(req.code)
         class_name, methods = _inspect_client_code(req.code)
         if not class_name:
             raise ValueError("Client class with __init__ and request methods was not found.")
@@ -406,29 +406,165 @@ def deployment_package(req: PackageRequest):
     if not endpoints:
         raise HTTPException(400, "No GET endpoints were found in the OpenAPI analysis.")
 
+    server_url = str(req.analysis.get("server", ""))
+    try:
+        parsed_server = httpx.URL(server_url)
+        if parsed_server.scheme != "https" or not parsed_server.host:
+            raise ValueError("Server URL must use HTTPS")
+    except Exception:
+        raise HTTPException(400, "A valid HTTPS API server URL is required.")
+
+    is_calendly = parsed_server.host == "api.calendly.com"
     safe_name = re.sub(r"[^a-z0-9-]+", "-", req.application_name.lower()).strip("-") or "saas-integration"
     endpoint_json = json.dumps(endpoints, indent=2)
-    app_source = f'''import hmac
+
+    if is_calendly:
+        app_source = f'''import hmac
 import os
+import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
-from { "client" } import {class_name}
+from client import {class_name}
 
 app = FastAPI(title="{safe_name} integration runtime")
 API_ENDPOINTS = {endpoint_json}
+ALLOWED_PATHS = {{item["path"] for item in API_ENDPOINTS}}
 EXPECTED_KEY = os.getenv("INTEGRATION_API_KEY")
 
 def require_key(value):
     if not EXPECTED_KEY or not value or not hmac.compare_digest(value, EXPECTED_KEY):
         raise HTTPException(status_code=401, detail="Invalid integration key")
 
-def matches(template, actual):
-    left = template.strip("/").split("/")
-    right = actual.strip("/").split("/")
-    return len(left) == len(right) and all(
-        (segment.startswith("{{") and segment.endswith("}}") and bool(value))
-        or segment == value
-        for segment, value in zip(left, right)
-    )
+def api_error(exc):
+    status = exc.response.status_code
+    if status == 401:
+        return "Calendly rejected the access token (invalid, expired, or revoked)."
+    if status == 403:
+        return "Calendly denied access. Check the required read scope and account permissions."
+    if status == 429:
+        return "Calendly rate limit reached. Retry later with backoff."
+    return f"Calendly returned HTTP {{status}}."
+
+def current_user_uri(connector):
+    profile = connector.request("GET", "/users/me")
+    uri = (profile.get("resource") or {{}}).get("uri")
+    if not uri:
+        raise HTTPException(status_code=502, detail="Calendly user profile did not include resource.uri.")
+    return uri
+
+@app.get("/health")
+def health():
+    return {{"status": "ok", "integration": "{safe_name}"}}
+
+@app.get("/integration/endpoints")
+def list_endpoints(x_integration_key: str = Header(default="")):
+    require_key(x_integration_key)
+    return {{"endpoints": API_ENDPOINTS}}
+
+@app.get("/integration/self-test")
+def live_self_test(x_integration_key: str = Header(default="")):
+    require_key(x_integration_key)
+    connector = {class_name}()
+    checks = []
+    user_uri = None
+    try:
+        try:
+            user_uri = current_user_uri(connector)
+            checks.append({{
+                "name": "Calendly authentication and current user",
+                "passed": True,
+                "details": "GET /users/me succeeded and returned a user URI.",
+                "required_scope": "users:read",
+            }})
+        except httpx.HTTPStatusError as exc:
+            checks.append({{
+                "name": "Calendly authentication and current user",
+                "passed": False,
+                "details": api_error(exc),
+                "required_scope": "users:read",
+            }})
+        except HTTPException as exc:
+            checks.append({{
+                "name": "Calendly authentication and current user",
+                "passed": False,
+                "details": str(exc.detail),
+                "required_scope": "users:read",
+            }})
+
+        if user_uri:
+            for path, scope in [
+                ("/scheduled_events", "scheduled_events:read"),
+                ("/event_types", "event_types:read"),
+            ]:
+                if path not in ALLOWED_PATHS:
+                    continue
+                try:
+                    payload = connector.request("GET", path, params={{"user": user_uri, "count": 1}})
+                    collection = payload.get("collection")
+                    pagination = payload.get("pagination")
+                    valid_shape = isinstance(collection, list) and isinstance(pagination, dict)
+                    checks.append({{
+                        "name": path,
+                        "passed": valid_shape,
+                        "details": (
+                            f"Live response returned {{len(collection)}} collection item(s) with pagination metadata."
+                            if valid_shape else
+                            "Live response did not contain the expected collection and pagination objects."
+                        ),
+                        "required_scope": scope,
+                    }})
+                except httpx.HTTPStatusError as exc:
+                    checks.append({{
+                        "name": path,
+                        "passed": False,
+                        "details": api_error(exc),
+                        "required_scope": scope,
+                    }})
+        return {{
+            "passed": bool(checks) and all(item["passed"] for item in checks),
+            "mode": "Live Calendly API smoke test using read-only GET requests",
+            "checks": checks,
+        }}
+    finally:
+        connector.close()
+
+@app.get("/integration/proxy/{{api_path:path}}")
+def proxy_get(api_path: str, request: Request, x_integration_key: str = Header(default="")):
+    require_key(x_integration_key)
+    if any(part in {{"", ".", ".."}} for part in api_path.split("/")):
+        raise HTTPException(status_code=400, detail="Invalid API path")
+    requested = "/" + api_path
+    if requested not in ALLOWED_PATHS:
+        raise HTTPException(status_code=403, detail="Endpoint is not in the approved OpenAPI GET list")
+    connector = {class_name}()
+    try:
+        params = dict(request.query_params)
+        if requested in {{"/scheduled_events", "/event_types"}}:
+            authenticated_user = current_user_uri(connector)
+            supplied_user = params.get("user")
+            if supplied_user and supplied_user != authenticated_user:
+                raise HTTPException(status_code=403, detail="Only the authenticated Calendly user's data is available.")
+            params["user"] = authenticated_user
+            params.setdefault("count", "100")
+        return connector.request("GET", requested, params=params)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=api_error(exc))
+    finally:
+        connector.close()
+'''
+    else:
+        app_source = f'''import hmac
+import os
+from fastapi import FastAPI, Header, HTTPException, Request
+from client import {class_name}
+
+app = FastAPI(title="{safe_name} integration runtime")
+API_ENDPOINTS = {endpoint_json}
+ALLOWED_PATHS = {{item["path"] for item in API_ENDPOINTS}}
+EXPECTED_KEY = os.getenv("INTEGRATION_API_KEY")
+
+def require_key(value):
+    if not EXPECTED_KEY or not value or not hmac.compare_digest(value, EXPECTED_KEY):
+        raise HTTPException(status_code=401, detail="Invalid integration key")
 
 @app.get("/health")
 def health():
@@ -445,7 +581,7 @@ def proxy_get(api_path: str, request: Request, x_integration_key: str = Header(d
     if any(part in {{"", ".", ".."}} for part in api_path.split("/")):
         raise HTTPException(status_code=400, detail="Invalid API path")
     requested = "/" + api_path
-    if not any(matches(item["path"], requested) for item in API_ENDPOINTS):
+    if requested not in ALLOWED_PATHS:
         raise HTTPException(status_code=403, detail="Endpoint is not in the approved OpenAPI GET list")
     connector = {class_name}()
     try:
@@ -455,30 +591,44 @@ def proxy_get(api_path: str, request: Request, x_integration_key: str = Header(d
     finally:
         connector.close()
 '''
+
     readme = f'''# {req.application_name} Integration Runtime
 
-A Docker-ready FastAPI wrapper around the generated Python API client.
+Docker-ready FastAPI wrapper around the generated Python API client.
 
 ## Included
-- `client.py`: generated API client (review before deployment).
-- `app.py`: authenticated GET-only proxy for endpoints listed in `manifest.json`.
-- `Dockerfile`, `requirements.txt`, and `render.yaml`: deployment configuration.
-- `.env.example`: names of required secrets; no credentials are included.
+- client.py: generated API client with bounded collection pagination.
+- app.py: authenticated GET-only proxy and a read-only live self-test for Calendly.
+- manifest.json: approved GET endpoint list and pagination contract.
+- Dockerfile, requirements.txt, and render.yaml.
+- .env.example: secret names only; no credentials are included.
 
 ## Deploy to Render
-1. Extract this ZIP into a new GitHub repository and push it to the `main` branch.
-2. In Render, choose **New → Blueprint** and connect that repository (or create a Docker Web Service using the included Dockerfile).
-3. Set `SAAS_ACCESS_TOKEN` to a scoped, read-only token for the target SaaS API.
-4. Set `INTEGRATION_API_KEY` to a strong random secret. Never commit either value.
-5. After deploy, check `/health`. Call `/integration/endpoints` with header `X-Integration-Key` to list approved endpoints.
-6. Call `/integration/proxy/{{api_path}}` with the same header to proxy an approved GET endpoint.
+1. Extract this ZIP into a new GitHub repository and push it to the main branch.
+2. In Render, choose New -> Blueprint and connect that repository (or create a Docker Web Service).
+3. Set SAAS_ACCESS_TOKEN to a scoped Calendly Personal Access Token or OAuth access token.
+4. Set INTEGRATION_API_KEY to a strong random secret. Never commit either value.
+5. After deploy, check /health.
+6. Call /integration/self-test with header X-Integration-Key: your-key. This makes read-only GET calls and returns sanitized pass/fail checks, not profile or event records.
+7. Call /integration/endpoints with the same header to list approved endpoints.
+8. Call /integration/proxy/scheduled_events or /integration/proxy/event_types with the same header to access only the authenticated user's records.
+
+## Calendly read scopes
+- users:read for GET /users/me.
+- scheduled_events:read for GET /scheduled_events.
+- event_types:read for GET /event_types.
+
+A 401 indicates the token may be invalid, expired, or revoked. A 403 usually indicates a missing scope or insufficient account permission. Reauthorize with the necessary read scopes if required.
+
+## Calendly pagination
+Calendly returns records in the collection array. The pagination object contains next_page, next_page_token, and related fields. The generated client reads pagination.next_page_token and sends it as page_token, preserves existing filters, requests up to 100 records with count, detects repeated tokens, and caps traversal at 100 pages. If it falls back to pagination.next_page, it verifies HTTPS, host, and endpoint path before extracting the token.
 
 ## Security and limitations
-This bundle does not execute generated code during packaging. The deployed container imports and runs `client.py`, so review it before deployment. The API key protects the proxy; keep it secret. Start with a dedicated, least-privilege, read-only SaaS token. Only GET endpoints are exposed. Add provider-specific OAuth, rate limiting, audit logs, secret rotation, SSRF defenses, and monitoring before production use. Do not use the prototype URL analyzer with untrusted URLs.
+The live self-test makes only read-only GET requests and returns counts/status, not personal data. The deployed connector imports and executes client.py, so inspect generated source before deployment. The API key protects the wrapper; keep it private. Use a least-privilege token and rotate secrets. Add OAuth lifecycle management, rate limiting, audit logs, and monitoring before production use. The prototype OpenAPI URL fetcher is not hardened against SSRF; only use trusted public specification URLs.
 '''
     render_yaml = '''services:
   - type: web
-    name: generated-saas-integration
+    name: generated-calendly-integration
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
@@ -502,9 +652,22 @@ CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port $PORT"]
     manifest = {
         "application_name": req.application_name,
         "api_title": req.analysis.get("api_title", req.application_name),
-        "base_url": req.analysis.get("server", ""),
+        "base_url": server_url,
         "endpoints": endpoints,
         "auth_schemes": req.analysis.get("auth_schemes", []),
+        "pagination": {
+            "items_key": "collection",
+            "next_page_token": "pagination.next_page_token",
+            "next_page_url": "pagination.next_page",
+            "request_parameter": "page_token",
+            "page_size_parameter": "count",
+            "maximum_page_size": 100,
+            "maximum_pages": 100,
+        },
+        "required_scopes": (
+            {"users": "users:read", "scheduled_events": "scheduled_events:read", "event_types": "event_types:read"}
+            if is_calendly else {}
+        ),
     }
 
     memory_file = io.BytesIO()
