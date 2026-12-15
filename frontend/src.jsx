@@ -217,8 +217,8 @@ function App() {
 
         {step === 3 && <section>
           <h3>Package for deployment</h3>
-          <p>The ZIP contains your generated client, a manifest of approved GET endpoints, an authenticated FastAPI wrapper, Dockerfile, Render Blueprint, requirements and an environment-variable template.</p>
-          <p className="note">This creates a deployment package; it does not automatically deploy the generated connector to a SaaS provider. Review the generated client and provider permissions before deploying.</p>
+          <p>The ZIP contains your generated client, a manifest of approved GET endpoints, an authenticated FastAPI wrapper, a live read-only Calendly self-test, paginated collection routes, offline pagination tests, Dockerfile, Render Blueprint, requirements and an environment-variable template.</p>
+          <p className="note">For Calendly, the package supports collection pagination and can test a real read-only connection after you configure a token with the required scopes. ZIP creation does not automatically deploy the connector to Calendly or another SaaS provider. Review generated code and permissions before deploying.</p>
           <h4>Required deployment secrets</h4>
           <ul>
             <li><code>SAAS_ACCESS_TOKEN</code> — a dedicated, least-privilege token from the SaaS provider.</li>
