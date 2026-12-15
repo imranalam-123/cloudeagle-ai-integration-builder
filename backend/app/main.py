@@ -808,7 +808,7 @@ class CalendlyPaginationTests(unittest.TestCase):
                 "collection": [{{"uri": "record-2"}}],
                 "pagination": {{"next_page_token": None, "next_page": None}},
             }})
-        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        client = {class_name}(token="test-token", transport=httpx.MockTransport(handler))
         try:
             records = list(client.get_all_pages("/scheduled_events", {{"user": USER, "count": 100}}))
         finally:
@@ -823,7 +823,7 @@ class CalendlyPaginationTests(unittest.TestCase):
         def handler(request):
             seen.append(request.url.params.get("count"))
             return httpx.Response(200, json={{"collection": [], "pagination": {{"next_page_token": None}}}})
-        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        client = {class_name}(token="test-token", transport=httpx.MockTransport(handler))
         try:
             list(client.get_all_pages("/scheduled_events", {{"user": USER, "count": 500}}))
         finally:
@@ -838,7 +838,7 @@ class CalendlyPaginationTests(unittest.TestCase):
                 "collection": [],
                 "pagination": {{"next_page_token": None, "next_page": "https://evil.example/scheduled_events?page_token=bad"}},
             }})
-        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        client = {class_name}(token="test-token", transport=httpx.MockTransport(handler))
         try:
             with self.assertRaises(ValueError):
                 list(client.get_all_pages("/scheduled_events", {{"user": USER}}))
@@ -853,7 +853,7 @@ class CalendlyPaginationTests(unittest.TestCase):
                 "collection": [],
                 "pagination": {{"next_page_token": "same-token"}},
             }})
-        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        client = {class_name}(token="test-token", transport=httpx.MockTransport(handler))
         try:
             with self.assertRaises(RuntimeError):
                 list(client.get_all_pages("/scheduled_events", {{"user": USER}}, max_pages=3))
