@@ -808,8 +808,13 @@ class CalendlyPaginationTests(unittest.TestCase):
                 "collection": [{{"uri": "record-2"}}],
                 "pagination": {{"next_page_token": None, "next_page": None}},
             }})
-        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        try:
             records = list(client.get_all_pages("/scheduled_events", {{"user": USER, "count": 100}}))
+        finally:
+            close = getattr(client, "close", None)
+            if close:
+                close()
         self.assertEqual([item["uri"] for item in records], ["record-1", "record-2"])
         self.assertEqual(seen[1].get("page_token"), "cursor-2")
 
@@ -818,8 +823,13 @@ class CalendlyPaginationTests(unittest.TestCase):
         def handler(request):
             seen.append(request.url.params.get("count"))
             return httpx.Response(200, json={{"collection": [], "pagination": {{"next_page_token": None}}}})
-        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        try:
             list(client.get_all_pages("/scheduled_events", {{"user": USER, "count": 500}}))
+        finally:
+            close = getattr(client, "close", None)
+            if close:
+                close()
         self.assertEqual(seen, ["100"])
 
     def test_untrusted_next_page_url_is_rejected(self):
@@ -828,9 +838,14 @@ class CalendlyPaginationTests(unittest.TestCase):
                 "collection": [],
                 "pagination": {{"next_page_token": None, "next_page": "https://evil.example/scheduled_events?page_token=bad"}},
             }})
-        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        try:
             with self.assertRaises(ValueError):
                 list(client.get_all_pages("/scheduled_events", {{"user": USER}}))
+        finally:
+            close = getattr(client, "close", None)
+            if close:
+                close()
 
     def test_repeated_page_token_is_rejected(self):
         def handler(request):
@@ -838,9 +853,14 @@ class CalendlyPaginationTests(unittest.TestCase):
                 "collection": [],
                 "pagination": {{"next_page_token": "same-token"}},
             }})
-        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+        client = {class_name}Client(token="test-token", transport=httpx.MockTransport(handler))
+        try:
             with self.assertRaises(RuntimeError):
                 list(client.get_all_pages("/scheduled_events", {{"user": USER}}, max_pages=3))
+        finally:
+            close = getattr(client, "close", None)
+            if close:
+                close()
 
 if __name__ == "__main__":
     unittest.main()
