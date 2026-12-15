@@ -27,3 +27,11 @@ textarea{width:100%;height:400px;background:#101a2c;color:#dce8fa;padding:16px;b
 .error{padding:12px;background:#fff0f0;color:#b53e3e;border-radius:6px}
 footer{margin-top:30px;color:#9aa4b2;font-size:10px}
 @media(max-width:700px){aside{width:75px;padding:10px}aside p,aside small{display:none}main{padding:15px}nav b{font-size:9px}}
+
+.testRow{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-bottom:1px solid #e6ebf2}
+.testRow strong{display:block;font-size:13px}
+.testRow p{margin:5px 0 0;color:#69758b;font-size:12px;line-height:1.5}
+.pass{color:#16834a;font-size:11px;min-width:48px}
+.fail{color:#b45309;font-size:11px;min-width:48px}
+.success{padding:12px;background:#ecfdf3;color:#157347;border-radius:7px}
+ul{line-height:1.8;color:#4c5870}
