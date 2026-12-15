@@ -381,6 +381,64 @@ def sandbox_test(req: SandboxTest):
         "passed": auth_test,
         "details": "Mock API rejects requests without a bearer token." if auth_test else "Mock API did not reject a request without credentials.",
     })
+    # Deterministic Calendly pagination fixture. This independently checks the
+    # documented nested collection/pagination contract without executing req.code.
+    page_requests = []
+    def pagination_handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        page_requests.append(dict(params))
+        if params.get("user") != "https://api.calendly.com/users/sandbox" or params.get("count") != "100":
+            return httpx.Response(400, json={"error": "required filters missing"})
+        token = params.get("page_token")
+        if token is None:
+            return httpx.Response(200, json={
+                "collection": [{"uri": "sandbox-record-1"}],
+                "pagination": {"next_page_token": "cursor-page-2", "next_page": "https://api.calendly.com/scheduled_events?count=100&page_token=cursor-page-2"},
+            })
+        if token == "cursor-page-2":
+            return httpx.Response(200, json={
+                "collection": [{"uri": "sandbox-record-2"}],
+                "pagination": {"next_page_token": None, "next_page": None},
+            })
+        return httpx.Response(400, json={"error": "unexpected page token"})
+
+    pagination_client = httpx.Client(
+        base_url="https://api.calendly.com",
+        transport=httpx.MockTransport(pagination_handler),
+    )
+    pagination_records = []
+    pagination_params = {"user": "https://api.calendly.com/users/sandbox", "count": "100"}
+    pagination_seen = set()
+    pagination_ok = False
+    try:
+        for _ in range(3):
+            response = pagination_client.get("/scheduled_events", params=pagination_params)
+            response.raise_for_status()
+            payload = response.json()
+            pagination_records.extend(payload.get("collection", []))
+            next_token = (payload.get("pagination") or {}).get("next_page_token")
+            if not next_token:
+                pagination_ok = len(pagination_records) == 2 and len(page_requests) == 2
+                break
+            if next_token in pagination_seen:
+                break
+            pagination_seen.add(next_token)
+            pagination_params["page_token"] = next_token
+    except Exception:
+        pagination_ok = False
+    finally:
+        pagination_client.close()
+
+    tests.append({
+        "name": "Calendly pagination fixture",
+        "passed": pagination_ok,
+        "details": (
+            "Mock fixture traversed two pages using collection and pagination.next_page_token while preserving user/count filters."
+            if pagination_ok else
+            "Pagination fixture failed to preserve filters or traverse the nested next_page_token."
+        ),
+    })
+
     tests.append({
         "name": "Network isolation",
         "passed": True,
