@@ -546,6 +546,13 @@ def live_self_test(x_integration_key: str = Header(default="")):
                 "details": api_error(exc),
                 "required_scope": "users:read",
             }})
+        except httpx.RequestError:
+            checks.append({{
+                "name": "Calendly authentication and current user",
+                "passed": False,
+                "details": "Could not reach api.calendly.com. Check service networking and retry.",
+                "required_scope": "users:read",
+            }})
         except HTTPException as exc:
             checks.append({{
                 "name": "Calendly authentication and current user",
@@ -583,6 +590,13 @@ def live_self_test(x_integration_key: str = Header(default="")):
                         "details": api_error(exc),
                         "required_scope": scope,
                     }})
+                except httpx.RequestError:
+                    checks.append({{
+                        "name": path,
+                        "passed": False,
+                        "details": "Could not reach api.calendly.com. Check service networking and retry.",
+                        "required_scope": scope,
+                    }})
         return {{
             "passed": bool(checks) and all(item["passed"] for item in checks),
             "mode": "Live Calendly API smoke test using read-only GET requests",
@@ -612,6 +626,8 @@ def proxy_get(api_path: str, request: Request, x_integration_key: str = Header(d
         return connector.request("GET", requested, params=params)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=exc.response.status_code, detail=api_error(exc))
+    except httpx.RequestError:
+        raise HTTPException(status_code=502, detail="Could not reach api.calendly.com. Check service networking and retry.")
     finally:
         connector.close()
 '''
