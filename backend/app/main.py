@@ -633,12 +633,52 @@ def proxy_get(api_path: str, request: Request, x_integration_key: str = Header(d
             if supplied_user and supplied_user != authenticated_user:
                 raise HTTPException(status_code=403, detail="Only the authenticated Calendly user's data is available.")
             params["user"] = authenticated_user
-            params.setdefault("count", "100")
+            try:
+                count = int(params.get("count", "100"))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="count must be an integer")
+            params["count"] = str(min(max(count, 1), 100))
         return connector.request("GET", requested, params=params)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=exc.response.status_code, detail=api_error(exc))
     except httpx.RequestError:
         raise HTTPException(status_code=502, detail="Could not reach api.calendly.com. Check service networking and retry.")
+    finally:
+        connector.close()
+
+@app.get("/integration/collections/{collection_name}")
+def list_all_collection(
+    collection_name: str,
+    request: Request,
+    max_pages: int = 100,
+    x_integration_key: str = Header(default=""),
+):
+    require_key(x_integration_key)
+    route_map = {
+        "scheduled_events": "/scheduled_events",
+        "event_types": "/event_types",
+    }
+    if collection_name not in route_map:
+        raise HTTPException(status_code=404, detail="Unknown collection")
+    if not 1 <= max_pages <= 100:
+        raise HTTPException(status_code=400, detail="max_pages must be between 1 and 100")
+    connector = {class_name}()
+    try:
+        user_uri = current_user_uri(connector)
+        params = dict(request.query_params)
+        params.pop("max_pages", None)
+        supplied_user = params.get("user")
+        if supplied_user and supplied_user != user_uri:
+            raise HTTPException(status_code=403, detail="Only the authenticated Calendly user's data is available.")
+        params["user"] = user_uri
+        records = list(connector.get_all_pages(route_map[collection_name], params=params, max_pages=max_pages))
+        return {"collection": records, "count": len(records), "pages_limit": max_pages}
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=api_error(exc))
+    except httpx.RequestError:
+        raise HTTPException(status_code=502, detail="Could not reach api.calendly.com. Check service networking and retry.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         connector.close()
 '''
