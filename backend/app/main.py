@@ -479,6 +479,8 @@ def deployment_package(req: PackageRequest):
         raise HTTPException(400, "A valid HTTPS API server URL is required.")
 
     is_calendly = parsed_server.host == "api.calendly.com"
+    if is_calendly and "get_all_pages" not in methods:
+        raise HTTPException(400, "Calendly deployment packages require a generated client with get_all_pages pagination support. Regenerate the client.")
     safe_name = re.sub(r"[^a-z0-9-]+", "-", req.application_name.lower()).strip("-") or "saas-integration"
     endpoint_json = json.dumps(endpoints, indent=2)
 
@@ -743,6 +745,7 @@ Docker-ready FastAPI wrapper around the generated Python API client.
 6. Call /integration/self-test with header X-Integration-Key: your-key. This makes read-only GET calls and returns sanitized pass/fail checks, not profile or event records.
 7. Call /integration/endpoints with the same header to list approved endpoints.
 8. Call /integration/proxy/scheduled_events or /integration/proxy/event_types with the same header to access only the authenticated user's records.
+9. Retrieve all pages (bounded by max_pages 1–100) with /integration/collections/scheduled_events or /integration/collections/event_types.
 
 ## Calendly read scopes
 - users:read for GET /users/me.
@@ -752,7 +755,7 @@ Docker-ready FastAPI wrapper around the generated Python API client.
 A 401 indicates the token may be invalid, expired, or revoked. A 403 usually indicates a missing scope or insufficient account permission. Reauthorize with the necessary read scopes if required.
 
 ## Calendly pagination
-Calendly returns records in the collection array. The pagination object contains next_page, next_page_token, and related fields. The generated client reads pagination.next_page_token and sends it as page_token, preserves existing filters, requests up to 100 records with count, detects repeated tokens, and caps traversal at 100 pages. If it falls back to pagination.next_page, it verifies HTTPS, host, and endpoint path before extracting the token.
+Calendly returns records in the collection array. The pagination object contains next_page, next_page_token, and related fields. The generated client reads pagination.next_page_token and sends it as page_token, preserves existing filters, requests up to 100 records with count, detects repeated tokens, and caps traversal at 100 pages. If it falls back to pagination.next_page, it verifies HTTPS, host, port, and endpoint path before extracting the token. The ZIP includes offline pagination tests; run them with python -m unittest discover -s tests -v.
 
 ## Security and limitations
 The live self-test makes only read-only GET requests and returns counts/status, not personal data. The deployed connector imports and executes client.py, so inspect generated source before deployment. The API key protects the wrapper; keep it private. Use a least-privilege token and rotate secrets. Add OAuth lifecycle management, rate limiting, audit logs, and monitoring before production use. The prototype OpenAPI URL fetcher is not hardened against SSRF; only use trusted public specification URLs.
@@ -777,6 +780,66 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 EXPOSE 10000
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port $PORT"]
+'''
+    tests_source = f'''import unittest
+import httpx
+from client import {class_name}
+
+USER = "https://api.calendly.com/users/sandbox"
+
+class CalendlyPaginationTests(unittest.TestCase):
+    def test_two_pages_follow_nested_token_and_preserve_filters(self):
+        seen = []
+        def handler(request):
+            params = request.url.params
+            seen.append(dict(params))
+            if params.get("user") != USER or params.get("count") != "100":
+                return httpx.Response(400, json={{"error": "required filters missing"}})
+            if params.get("page_token") is None:
+                return httpx.Response(200, json={{
+                    "collection": [{{"uri": "record-1"}}],
+                    "pagination": {{"next_page_token": "cursor-2", "next_page": "https://api.calendly.com/scheduled_events?count=100&page_token=cursor-2"}},
+                }})
+            return httpx.Response(200, json={{
+                "collection": [{{"uri": "record-2"}}],
+                "pagination": {{"next_page_token": None, "next_page": None}},
+            }})
+        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+            records = list(client.get_all_pages("/scheduled_events", {{"user": USER, "count": 100}}))
+        self.assertEqual([item["uri"] for item in records], ["record-1", "record-2"])
+        self.assertEqual(seen[1].get("page_token"), "cursor-2")
+
+    def test_count_is_clamped_to_100(self):
+        seen = []
+        def handler(request):
+            seen.append(request.url.params.get("count"))
+            return httpx.Response(200, json={{"collection": [], "pagination": {{"next_page_token": None}}}})
+        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+            list(client.get_all_pages("/scheduled_events", {{"user": USER, "count": 500}}))
+        self.assertEqual(seen, ["100"])
+
+    def test_untrusted_next_page_url_is_rejected(self):
+        def handler(request):
+            return httpx.Response(200, json={{
+                "collection": [],
+                "pagination": {{"next_page_token": None, "next_page": "https://evil.example/scheduled_events?page_token=bad"}},
+            }})
+        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+            with self.assertRaises(ValueError):
+                list(client.get_all_pages("/scheduled_events", {{"user": USER}}))
+
+    def test_repeated_page_token_is_rejected(self):
+        def handler(request):
+            return httpx.Response(200, json={{
+                "collection": [],
+                "pagination": {{"next_page_token": "same-token"}},
+            }})
+        with {class_name}Client(token="test-token", transport=httpx.MockTransport(handler)) as client:
+            with self.assertRaises(RuntimeError):
+                list(client.get_all_pages("/scheduled_events", {{"user": USER}}, max_pages=3))
+
+if __name__ == "__main__":
+    unittest.main()
 '''
     requirements = "fastapi\nuvicorn[standard]\nhttpx\n"
     env_example = "SAAS_ACCESS_TOKEN=\nINTEGRATION_API_KEY=\n"
@@ -811,6 +874,9 @@ CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port $PORT"]
         archive.writestr("requirements.txt", requirements)
         archive.writestr(".env.example", env_example)
         archive.writestr("render.yaml", render_yaml)
+        if is_calendly:
+            archive.writestr("tests/__init__.py", "")
+            archive.writestr("tests/test_client.py", tests_source)
     memory_file.seek(0)
     return StreamingResponse(
         memory_file,
