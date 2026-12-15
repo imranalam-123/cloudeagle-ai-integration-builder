@@ -652,7 +652,7 @@ def proxy_get(api_path: str, request: Request, x_integration_key: str = Header(d
     finally:
         connector.close()
 
-@app.get("/integration/collections/{collection_name}")
+@app.get("/integration/collections/{{collection_name}}")
 def list_all_collection(
     collection_name: str,
     request: Request,
@@ -660,10 +660,10 @@ def list_all_collection(
     x_integration_key: str = Header(default=""),
 ):
     require_key(x_integration_key)
-    route_map = {
+    route_map = {{
         "scheduled_events": "/scheduled_events",
         "event_types": "/event_types",
-    }
+    }}
     if collection_name not in route_map:
         raise HTTPException(status_code=404, detail="Unknown collection")
     if not 1 <= max_pages <= 100:
@@ -678,7 +678,7 @@ def list_all_collection(
             raise HTTPException(status_code=403, detail="Only the authenticated Calendly user's data is available.")
         params["user"] = user_uri
         records = list(connector.get_all_pages(route_map[collection_name], params=params, max_pages=max_pages))
-        return {"collection": records, "count": len(records), "pages_limit": max_pages}
+        return {{"collection": records, "count": len(records), "pages_limit": max_pages}}
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=exc.response.status_code, detail=api_error(exc))
     except httpx.RequestError:
